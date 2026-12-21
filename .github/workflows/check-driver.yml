@@ -1,0 +1,18 @@
+name: Driver integration tests
+on:
+  push:
+    branches: [test-integration-pair-reused-stream-records]
+permissions:
+  contents: read
+jobs:
+  lint:
+    uses: ./.github/workflows/lint.yml
+    with:
+      target_commit: ba62b772412b6dcc477d8aae513cbfaca6dfaaaf
+  integration:
+    uses: ./.github/workflows/integration.yml
+    with:
+      target_commit: ba62b772412b6dcc477d8aae513cbfaca6dfaaaf
+      scylla_versions: "LATEST"
+      cassandra_versions: "5-LATEST,4-LATEST"
+      arch: "amd64"
