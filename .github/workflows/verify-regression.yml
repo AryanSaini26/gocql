@@ -1,0 +1,38 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify-pair-reused-stream-records]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Reproduce with the original loader
+        run: |
+          git show 963de8e518154166e237c32d1656cf3c6c8f494a:dialer/replayer/replayer.go > dialer/replayer/replayer.go
+          sed -i -E 's/records\[([0-9]+)\]\[0\]/records[\1]/g' dialer/replayer/replayer_test.go
+          if go test -tags unit -run '^TestLoadFramesReusedStreamID$' ./dialer/replayer > /tmp/before.log 2>&1; then exit 1; fi
+          cat /tmp/before.log
+          grep -F 'loaded 2 pairs, want 3' /tmp/before.log
+          git restore dialer/replayer
+      - name: Check formatting and repeat replay test
+        run: |
+          gofmt -d dialer/replayer/replayer{,_test}.go
+          go test -tags unit -race -count=50 -run '^TestLoadFramesReusedStreamID$' ./dialer/replayer
+          go test -tags unit -race ./dialer/...
+      - name: Run full unit suites and build
+        run: |
+          python3 -m unittest discover -s ci/release -p 'test_*.py'
+          make test-unit
+          make build
+          test -z "$(gofmt -l dialer/replayer/replayer{,_test}.go)"
