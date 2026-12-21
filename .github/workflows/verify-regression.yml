@@ -1,0 +1,33 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify-connection-aware-pairing]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Check formatting and repeat recorder and replay tests
+        run: |
+          gofmt -d dialer/{utils.go,recorder/recorder{,_test}.go,replayer/replayer{,_test}.go}
+          go test -tags unit -race -count=50 -run 'TestLoadFrames|TestConnectionRecorderStamps' ./dialer/...
+          go test -tags unit -race ./dialer/...
+      - name: Run full unit suites and build
+        run: |
+          python3 -m unittest discover -s ci/release -p 'test_*.py'
+          make test-unit
+          make build
+      - name: Verify against upstream release tags
+        run: |
+          git remote set-url origin https://github.com/scylladb/gocql.git
+          make check
