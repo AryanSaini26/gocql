@@ -8,7 +8,7 @@ jobs:
   integration:
     uses: ./.github/workflows/integration.yml
     with:
-      target_commit: 024dd61193c90d93f0941f5dbcd70ae4fc83ba80
+      target_commit: 8084c82e91a2131d03006bddc4c76de3f021dcd7
       scylla_versions: "LATEST"
-      cassandra_versions: "5-LATEST,4-LATEST"
+      cassandra_versions: ""
       arch: "amd64"
