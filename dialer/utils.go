@@ -63,6 +63,9 @@ type Record struct {
 	// direction bit masked off. Recordings made before the field existed decode it
 	// as 0, "unstamped"; the loader falls back to the frame's own version byte.
 	Proto byte `json:"proto,omitempty"`
+	// Connections to the same host can append to the same files and use
+	// the same stream IDs. Older recordings have no connection stamp.
+	ConnectionID string `json:"connection_id,omitempty"`
 }
 
 // scyllaUseMetadataIDKey is the STARTUP/SUPPORTED option key for the
