@@ -85,6 +85,7 @@ func newConnectionReplayer(frames []*FrameRecorded, proto byte, comp dialer.Segm
 	framing := dialer.NewFraming(comp)
 	c := &ConnectionReplayer{
 		frames:            frames,
+		nextMatch:         make(map[int64]int),
 		recordedProto:     proto,
 		frameIdsToReplay:  []int{},
 		streamIdsToReplay: []int{},
@@ -110,6 +111,7 @@ type ConnectionReplayer struct {
 	failed error
 
 	// ready wakes awaitPendingFrame: signalled per queued response, broadcast by Close.
+	nextMatch         map[int64]int // writer-owned cursor per request hash
 	ready             *sync.Cond
 	frames            []*FrameRecorded
 	frameIdsToReplay  []int
@@ -368,6 +370,17 @@ func (c *ConnectionReplayer) matchRequest(frame []byte) error {
 	// otherwise serve it responses whose version byte it rejects deep inside
 	// readHeader, far from the cause.
 	if live := dialer.FrameProtoVersion(frame); c.recordedProto != 0 && live != c.recordedProto {
+		// An OPTIONS probe may have been rejected before the driver
+		// settled on the recorded version. Only replay that exact rejection.
+		if len(frame) >= 9 && frame[4] == 0x05 {
+			hash := dialer.GetFrameHash(frame, false)
+			for i, q := range c.frames {
+				if q.Hash == hash && protocolError(q.Response) {
+					c.pushStreamIDToReplay(frame, i)
+					return nil
+				}
+			}
+		}
 		return fmt.Errorf("gocql/dialer: recording is protocol v%d but the driver is replaying it at protocol v%d", c.recordedProto, live)
 	}
 
@@ -386,8 +399,13 @@ func (c *ConnectionReplayer) matchRequest(frame []byte) error {
 	}
 	writeHash := dialer.GetFrameHash(frame, c.useMetadataID)
 
-	for i, q := range c.frames {
-		if q.Hash == writeHash {
+	// Advance independently for each request. Wrap after the final response
+	// so the same recording still works for repeated benchmark iterations.
+	start := c.nextMatch[writeHash]
+	for offset := range c.frames {
+		i := (start + offset) % len(c.frames)
+		if c.frames[i].Hash == writeHash {
+			c.nextMatch[writeHash] = i + 1
 			c.pushStreamIDToReplay(frame, i)
 			return nil
 		}
@@ -467,9 +485,15 @@ func compareStreams(a, b recordedStream) int {
 	return cmp.Or(cmp.Compare(a.id, b.id), cmp.Compare(a.connection, b.connection))
 }
 
-func loadFramesFromFile(filename string) (map[recordedStream][]dialer.Record, bool, error) {
-	records := make(map[recordedStream][]dialer.Record)
+type fileRecord struct {
+	dialer.Record
+	position int
+}
+
+func loadFramesFromFile(filename string) (map[recordedStream][]fileRecord, bool, error) {
+	records := make(map[recordedStream][]fileRecord)
 	var damaged bool
+	var position int
 
 	file, err := os.Open(filename)
 	if err != nil {
@@ -500,7 +524,8 @@ func loadFramesFromFile(filename string) (map[recordedStream][]dialer.Record, bo
 				fmt.Fprintf(os.Stderr, "Error decoding JSON in %s: %s\n", filename, err)
 			} else {
 				key := recordedStream{connection: record.ConnectionID, id: record.StreamID}
-				records[key] = append(records[key], record)
+				records[key] = append(records[key], fileRecord{record, position})
+				position++
 			}
 		}
 		if readErr != nil {
@@ -515,13 +540,9 @@ func loadFramesFromFile(filename string) (map[recordedStream][]dialer.Record, bo
 	return records, damaged, nil
 }
 
-// A STARTUP rejected with PROTOCOL_ERROR during version discovery does not
-// establish the session's protocol. Only recognize a plain ERROR frame where
-// the code immediately follows the nine-byte CQL header.
-func rejectedStartup(request, response []byte) bool {
-	const startup, errorOp = 0x01, 0x00
-	return len(request) >= 9 && request[4] == startup &&
-		len(response) >= 13 && response[1] == 0 && response[4] == errorOp &&
+// Only a plain ERROR frame has the code immediately after the header.
+func protocolError(response []byte) bool {
+	return len(response) >= 13 && response[1] == 0 && response[4] == 0 &&
 		binary.BigEndian.Uint32(response[9:13]) == gocql.ErrCodeProtocol
 }
 
@@ -537,21 +558,14 @@ func loadResponseFramesFromFiles(read_file, write_file string) ([]*FrameRecorded
 		return nil, 0, err
 	}
 
-	var (
-		frames []*FrameRecorded
-		proto  byte
-	)
-
-	// Pair by stream id in sorted order, not in map order. matchRequest scans frames
-	// for the first hash that matches, so were two ever to collide, this slice's order
-	// would decide which response the colliding request is served.
-	//
-	// No checked-in recording holds such a pair -- TestCheckedInRecordingsStillLoad
-	// asserts the hashes are distinct -- and the shapes that used to collide are fixed
-	// rather than merely rare. This is not a live defect being worked around: it is
-	// that a 64-bit hash of caller-supplied bytes cannot be promised never to collide,
-	// and ranging a map made the choice afresh on every run of the same binary, which
-	// is not something a replay benchmark or a fixture failure can be reproduced from.
+	// Pair by connection and stream, but retain write order across streams:
+	// the live driver may use a different stream for each identical request.
+	var proto byte
+	var total int
+	for _, requests := range write_records {
+		total += len(requests)
+	}
+	frames := make([]*FrameRecorded, total)
 	paired := make([]recordedStream, 0, len(read_records))
 	for streamID := range read_records {
 		if _, exists := write_records[streamID]; exists {
@@ -606,27 +620,34 @@ func loadResponseFramesFromFiles(read_file, write_file string) ([]*FrameRecorded
 			requests = requests[:min(len(requests), len(responses))]
 		}
 		for i, request := range requests {
-			if len(paired) != 0 && rejectedStartup(request.Data, responses[i].Data) {
-				continue
+			// Rejected discovery probes do not establish the session version.
+			rejectedOptions := false
+			if len(paired) != 0 && len(request.Data) >= 9 && protocolError(responses[i].Data) {
+				switch request.Data[4] {
+				case 0x01: // STARTUP
+					continue
+				case 0x05: // OPTIONS
+					rejectedOptions = true
+				}
 			}
 			seen := request.Proto
 			if seen == 0 {
 				seen = dialer.FrameProtoVersion(request.Data)
 			}
-			if seen != 0 {
+			if seen != 0 && !rejectedOptions {
 				if proto, err = agree(proto, seen); err != nil {
 					return nil, 0, err
 				}
 			}
 			if len(paired) != 0 {
-				frames = append(frames, &FrameRecorded{
+				frames[request.position] = &FrameRecorded{
 					Response: responses[i].Data,
 					Hash:     dialer.GetFrameHash(request.Data, request.UseMetadataID),
-				})
+				}
 			}
 		}
 	}
-	return frames, proto, nil
+	return slices.DeleteFunc(frames, func(f *FrameRecorded) bool { return f == nil }), proto, nil
 }
 
 type FrameRecorded struct {
