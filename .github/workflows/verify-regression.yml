@@ -1,0 +1,41 @@
+name: Regression tests
+on:
+  push:
+    branches: [test-preserve-redial-handshakes]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=f8289bb41fe4de64be784dfce31569fc71a7fc0d -- dialer/replayer/replayer.go
+          if go test -timeout 30s -tags unit -race -run '^TestReplayHandshakeRedial$' ./dialer/replayer > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
+          tail -55 /tmp/before.log
+          grep -F -- '--- FAIL: TestReplayHandshakeRedial' /tmp/before.log
+          git restore --source=HEAD -- dialer/replayer/replayer.go
+      - name: Test the change
+        run: |
+          go test -timeout 30s -tags unit -race -run '^TestReplayHandshakeRedial$' ./dialer/replayer
+      - name: Verify project
+        run: |
+          git diff --check f8289bb41fe4de64be784dfce31569fc71a7fc0d HEAD -- dialer/replayer/replayer.go dialer/replayer/replayer_test.go
+          gofmt -d dialer/replayer/replayer{,_test}.go
+          test -z "$(gofmt -l dialer/replayer/replayer{,_test}.go)"
+          go test -tags unit -race -count=50 -run 'TestLoadFrames|TestReplay|TestConnectionRecorderStamps' ./dialer/...
+          go test -tags unit -race ./dialer/...
+          python3 -m unittest discover -s ci/release -p 'test_*.py'
+          make test-unit
+          make build
+          git remote set-url origin https://github.com/scylladb/gocql.git
+          make check
