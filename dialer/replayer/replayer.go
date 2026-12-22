@@ -85,7 +85,6 @@ func newConnectionReplayer(frames []*FrameRecorded, proto byte, comp dialer.Segm
 	framing := dialer.NewFraming(comp)
 	c := &ConnectionReplayer{
 		frames:            frames,
-		nextMatch:         make(map[int64]int),
 		recordedProto:     proto,
 		frameIdsToReplay:  []int{},
 		streamIdsToReplay: []int{},
@@ -111,7 +110,7 @@ type ConnectionReplayer struct {
 	failed error
 
 	// ready wakes awaitPendingFrame: signalled per queued response, broadcast by Close.
-	nextMatch         map[int64]int // writer-owned cursor per request hash
+	replies           map[int64]*replySequence // writer-owned, built on first use
 	ready             *sync.Cond
 	frames            []*FrameRecorded
 	frameIdsToReplay  []int
@@ -357,6 +356,11 @@ func (c *ConnectionReplayer) Write(b []byte) (n int, err error) {
 	return len(b), nil
 }
 
+type replySequence struct {
+	indices []int
+	next    int
+}
+
 // matchRequest finds the recorded response for one request frame and queues it. Past
 // Close a request fails with net.ErrClosed, which FrameSplitter.Feed latches; the gate
 // is here, not in Write, because Feed relies on Write having none.
@@ -399,16 +403,23 @@ func (c *ConnectionReplayer) matchRequest(frame []byte) error {
 	}
 	writeHash := dialer.GetFrameHash(frame, c.useMetadataID)
 
-	// Advance independently for each request. Wrap after the final response
-	// so the same recording still works for repeated benchmark iterations.
-	start := c.nextMatch[writeHash]
-	for offset := range c.frames {
-		i := (start + offset) % len(c.frames)
-		if c.frames[i].Hash == writeHash {
-			c.nextMatch[writeHash] = i + 1
-			c.pushStreamIDToReplay(frame, i)
-			return nil
+	// Index once so advancing through a repeated request does not require
+	// rescanning the recording on each benchmark iteration.
+	if c.replies == nil {
+		c.replies = make(map[int64]*replySequence)
+		for i, q := range c.frames {
+			if c.replies[q.Hash] == nil {
+				c.replies[q.Hash] = &replySequence{}
+			}
+			seq := c.replies[q.Hash]
+			seq.indices = append(seq.indices, i)
 		}
+	}
+	if seq := c.replies[writeHash]; seq != nil {
+		c.pushStreamIDToReplay(frame, seq.indices[seq.next])
+		// Wrap independently so the recording can serve another iteration.
+		seq.next = (seq.next + 1) % len(seq.indices)
+		return nil
 	}
 
 	// Deliberately a panic rather than a returned error. A request with no recorded
