@@ -1,0 +1,14 @@
+name: Driver integration tests
+on:
+  push:
+    branches: [integration-257d6216cc]
+permissions:
+  contents: read
+jobs:
+  integration:
+    uses: ./.github/workflows/integration.yml
+    with:
+      target_commit: 257d6216cc9be5debb770d756bbdae77ad82b6b8
+      scylla_versions: "LATEST"
+      cassandra_versions: "5-LATEST,4-LATEST"
+      arch: "amd64"
