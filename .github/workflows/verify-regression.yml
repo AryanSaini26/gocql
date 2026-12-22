@@ -1,0 +1,41 @@
+name: Verify regression
+on:
+  push:
+    branches: [verify-repeated-options-rejections]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=257d6216cc9be5debb770d756bbdae77ad82b6b8 -- dialer/replayer/replayer.go
+          if go test -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer > /tmp/before.log 2>&1; then exit 1; fi
+          tail -60 /tmp/before.log
+          grep -F -- '--- FAIL: TestReplayRejectedOptions' /tmp/before.log
+          git restore --source=HEAD -- dialer/replayer/replayer.go
+      - name: Test the fix
+        run: |
+          go test -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer
+      - name: Run project tests
+        run: |
+          gofmt -d dialer/replayer/replayer{,_test}.go
+          test -z "$(gofmt -l dialer/replayer/replayer{,_test}.go)"
+          go test -tags unit -race -count=50 -run 'TestLoadFrames|TestReplay|TestConnectionRecorderStamps' ./dialer/...
+          go test -tags unit -race ./dialer/...
+          python3 -m unittest discover -s ci/release -p 'test_*.py'
+          make test-unit
+          make build
+          git remote set-url origin https://github.com/scylladb/gocql.git
+          make check
+
