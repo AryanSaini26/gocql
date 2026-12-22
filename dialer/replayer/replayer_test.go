@@ -1030,8 +1030,8 @@ func TestLoadFramesRejectedStartup(t *testing.T) {
 
 func TestReplayRejectedOptions(t *testing.T) {
 	probe := dialer.Record{StreamID: 1, Data: optionsFrame(4)}
-	rejected := dialer.Record{StreamID: 1, Data: []byte{0x83, 0, 0, 1, 0, 0, 0, 0, 6, 0, 0, 0, 0x0a, 0, 0}}
-	second := dialer.Record{StreamID: 1, Data: []byte{0x83, 0, 0, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0x0a, 0, 1, 'x'}}
+	rejected := dialer.Record{StreamID: 1, Data: []byte{0x83, 0, 0, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0x0a, 0, 1, 'a'}}
+	second := dialer.Record{StreamID: 1, Data: []byte{0x83, 0, 0, 1, 0, 0, 0, 0, 7, 0, 0, 0, 0x0a, 0, 1, 'b'}}
 	accepted := dialer.Record{StreamID: 1, Data: optionsFrame(3)}
 	supported := dialer.Record{StreamID: 1, Data: []byte{0x83, 0, 0, 1, 6, 0, 0, 0, 2, 0, 0}}
 	writes := writeRecords(t, "Writes", probe, probe, accepted)

@@ -20,13 +20,13 @@ jobs:
       - name: Reproduce on upstream
         run: |
           git restore --source=257d6216cc9be5debb770d756bbdae77ad82b6b8 -- dialer/replayer/replayer.go
-          if go test -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer > /tmp/before.log 2>&1; then exit 1; fi
+          if go test -timeout 30s -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer > /tmp/before.log 2>&1; then exit 1; fi
           tail -60 /tmp/before.log
           grep -F -- '--- FAIL: TestReplayRejectedOptions' /tmp/before.log
           git restore --source=HEAD -- dialer/replayer/replayer.go
       - name: Test the fix
         run: |
-          go test -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer
+          go test -timeout 30s -tags unit -race -run '^TestReplay(RejectedOptions|RepeatedRequestsInWriteOrder)$' ./dialer/replayer
       - name: Run project tests
         run: |
           gofmt -d dialer/replayer/replayer{,_test}.go
